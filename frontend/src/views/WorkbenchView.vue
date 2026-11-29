@@ -46,12 +46,21 @@
         </tr>
       </thead>
       <tbody>
-        <tr v-for="row in rows" :key="String(row.id)" :data-testid="`row-${row.id}`" :data-status="String(row.status)">
+        <tr
+          v-for="row in rows"
+          :key="String(row.id)"
+          :data-testid="`row-${row.id}`"
+          :data-status="String(row.status)"
+          :class="{ 'row-invalid': row.有效 === false }"
+        >
           <td v-for="column in meta.fields" :key="column">{{ row[column] ?? '—' }}</td>
-          <td>{{ row.status }}</td>
+          <td>
+            {{ row.status }}
+            <span v-if="row.有效 === false" class="invalid-tag" data-testid="invalid-tag">已失效留档</span>
+          </td>
           <td class="row-actions">
             <button
-              v-for="action in meta.actions"
+              v-for="action in availableActions(row)"
               :key="action"
               class="link"
               type="button"
@@ -60,6 +69,7 @@
             >
               {{ action }}
             </button>
+            <span v-if="!availableActions(row).length" class="muted-text">无可执行动作</span>
           </td>
         </tr>
         <tr v-if="!rows.length">
@@ -81,6 +91,27 @@
           <button class="btn" type="button" @click="showCreate = false">取消</button>
           <button class="btn primary" data-testid="submit-create" type="submit" :disabled="creating">
             {{ creating ? '提交中…' : '确认登记' }}
+          </button>
+        </div>
+      </form>
+    </div>
+
+    <div v-if="showSupplement" class="modal-backdrop" data-testid="supplement-modal">
+      <form class="modal" @submit.prevent="submitSupplement">
+        <h3>补件确认 · 申请#{{ supplementRow?.id }}</h3>
+        <p class="page-desc">每次受理确认对应一份连贯的证件与补件材料，请同时提交更正后的证件号和补交证明。</p>
+        <label class="create-field">
+          <span>更正后证件号（当前：{{ supplementRow?.['当前证件号'] ?? supplementRow?.['身份证号'] }}）</span>
+          <input v-model="supplementValues.当前证件号" data-testid="supplement-id" required />
+        </label>
+        <label class="create-field">
+          <span>补交证明材料</span>
+          <input v-model="supplementValues.补件材料" data-testid="supplement-materials" placeholder="如：公安身份证明+情况说明" required />
+        </label>
+        <div class="page-actions">
+          <button class="btn" type="button" @click="showSupplement = false">取消</button>
+          <button class="btn primary" data-testid="submit-supplement" type="submit" :disabled="submitting">
+            {{ submitting ? '提交中…' : '确认补件' }}
           </button>
         </div>
       </form>
@@ -171,6 +202,48 @@ const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
+
+// 按状态收敛可执行动作：按钮不再对所有状态全量展示，避免跨轮误操作。
+const ACTION_AVAILABILITY: Record<string, Record<string, string[]>> = {
+  application: {
+    草稿: ['受理申请'],
+    待受理: ['重新受理', '受理申请'],
+    待补件: ['补件确认'],
+    受理中: ['退回补充', '标记结清'],
+    已结清: [],
+  },
+  risk_assess: {
+    草稿: ['复核评估', '退回重评', '上报审批'],
+    待复核: ['复核评估', '退回重评', '上报审批'],
+    已复核: [],
+    已退回: ['退回重评'],
+    已失效: [],
+  },
+  approval: {
+    草稿: ['审批通过', '审批拒绝', '退回补充'],
+    审批中: ['审批通过', '审批拒绝', '退回补充'],
+    已通过: [],
+    已拒绝: [],
+  },
+}
+
+const showSupplement = ref(false)
+const submitting = ref(false)
+const supplementRow = ref<EntryRow | null>(null)
+const supplementValues = ref<Record<string, string>>({ 当前证件号: '', 补件材料: '' })
+
+function availableActions(row: EntryRow): string[] {
+  // 失效风评只留档回查，不提供任何继续办理动作。
+  if (row.有效 === false) return []
+  const rule = ACTION_AVAILABILITY[props.moduleKey]
+  if (!rule) return meta.actions
+  const actions = [...(rule[String(row.status)] ?? [])]
+  // 待受理行按受理轮次区分入口：未受理过走首次受理，补件回来走重新受理。
+  if (props.moduleKey === 'application' && String(row.status) === '待受理') {
+    return Number(row['受理轮次'] ?? 0) >= 1 ? ['重新受理'] : ['受理申请']
+  }
+  return actions
+}
 const stats = computed(() => [
   { label: meta.metrics[0], value: total.value },
   { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
@@ -254,12 +327,39 @@ async function submitCreate() {
 
 async function runAction(action: string, row: EntryRow) {
   errorMessage.value = ''
+  if (action === '补件确认') {
+    supplementRow.value = row
+    supplementValues.value = { 当前证件号: '', 补件材料: '' }
+    showSupplement.value = true
+    return
+  }
   try {
     const result = await applyAction(meta.key, Number(row.id), action)
     if (!result.ok) throw new Error(result.message)
     await reload()
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '操作失败'
+  }
+}
+
+async function submitSupplement() {
+  if (!supplementRow.value) return
+  submitting.value = true
+  errorMessage.value = ''
+  try {
+    const result = await applyAction(
+      meta.key,
+      Number(supplementRow.value.id),
+      '补件确认',
+      supplementValues.value,
+    )
+    if (!result.ok) throw new Error(result.message)
+    showSupplement.value = false
+    await reload()
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '补件确认失败'
+  } finally {
+    submitting.value = false
   }
 }
 

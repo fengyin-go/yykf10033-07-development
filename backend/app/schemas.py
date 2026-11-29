@@ -29,3 +29,5 @@ class EntryPayload(BaseModel):
 class ActionPayload(BaseModel):
     action: str
     remark: str | None = None
+    # 动作附带的业务字段，例如补件确认时提交更正后的证件号与补件材料。
+    values: dict[str, Any] = Field(default_factory=dict)

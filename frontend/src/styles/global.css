@@ -84,3 +84,17 @@ body { margin: 0; background: #f6f8fb; color: #1f2937; }
 .cross-name { display: block; font-size: 13px; font-weight: 600; }
 .cross-value { font-size: 20px; color: var(--brand); }
 .cross-desc { display: block; color: var(--muted); font-size: 11px; margin-top: 2px; }
+
+/* 补件轮次：失效留档行与标签 */
+.row-invalid { background: #f8fafc; color: #94a3b8; }
+.row-invalid .link { display: none; }
+.invalid-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #f1f5f9;
+  color: #b91c1c;
+  font-size: 12px;
+}
+.muted-text { color: #94a3b8; font-size: 12px; }

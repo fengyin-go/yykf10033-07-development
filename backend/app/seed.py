@@ -1470,3 +1470,42 @@ SEED_ROWS: dict[str, list[dict[str, Any]]] = {
   '整改期限': '—',
   '备注说明': '渠道合作审计通过无问题'}]
 }
+
+
+def _backfill_round_fields() -> None:
+    """补件轮次改造后为存量示例补齐受理轮次、证件快照与风评有效性字段。"""
+    apps = SEED_ROWS.get("application", [])
+    for app in apps:
+        accepted = app.get("status") in ("受理中", "已结清")
+        app.setdefault("受理轮次", 1 if accepted else 0)
+        app.setdefault("当前证件号", app.get("身份证号", ""))
+        app.setdefault("补件材料", "—")
+        app.setdefault("受理历史", [])
+
+    app_by_id = {int(app["id"]): app for app in apps}
+    for risk in SEED_ROWS.get("risk_assess", []):
+        linked = str(risk.get("关联申请", ""))
+        app_id: int | None = None
+        if "申请#" in linked:
+            digits = ""
+            for ch in linked.split("申请#", 1)[1]:
+                if ch.isdigit():
+                    digits += ch
+                else:
+                    break
+            if digits:
+                app_id = int(digits)
+        linked_app = app_by_id.get(app_id) if app_id is not None else None
+        risk.setdefault("受理轮次", 1)
+        risk.setdefault(
+            "证件号",
+            linked_app.get("当前证件号", "—") if linked_app else "—",
+        )
+        risk.setdefault(
+            "材料依据",
+            linked_app.get("贷款用途", "—") if linked_app else "—",
+        )
+        risk.setdefault("有效", risk.get("status") != "已失效")
+
+
+_backfill_round_fields()

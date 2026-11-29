@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 import app.store as _store_mod
+from app.services.locking import domain_lock
 
 
 def _store():
@@ -55,26 +56,33 @@ class BaseModuleService:
         ]
         if missing:
             return None, missing
-        rows = _store().rows(self.MODULE)
-        entry = {"id": max((int(row.get("id", 0)) for row in rows), default=0) + 1}
-        entry.update({field: values.get(field) for field in self.LIST_FIELDS})
-        entry["status"] = self.STATUS_ORDER[0]
-        entry["pending"] = True
-        entry["abnormal"] = False
-        rows.append(entry)
+        with domain_lock():
+            rows = _store().rows(self.MODULE)
+            entry = {"id": max((int(row.get("id", 0)) for row in rows), default=0) + 1}
+            entry.update({field: values.get(field) for field in self.LIST_FIELDS})
+            entry["status"] = self.STATUS_ORDER[0]
+            entry["pending"] = True
+            entry["abnormal"] = False
+            rows.append(entry)
         return entry, []
 
-    def run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
-        entry = _store().find(self.MODULE, entry_id)
-        if entry is None:
-            return None, f"{self.ENTITY} {entry_id} 不存在或已归档"
-        target = self.ACTION_RULES.get(action)
-        if target is None:
-            return None, f"动作「{action}」不属于{self.MODULE}可执行范围"
-        entry["status"] = target
-        entry["pending"] = target != self.STATUS_ORDER[-1]
-        entry["abnormal"] = action in self.NEGATIVE_ACTIONS
-        return entry, f"{self.ENTITY}已{action}"
+    def run_action(
+        self,
+        entry_id: int,
+        action: str,
+        values: dict[str, Any] | None = None,
+    ) -> tuple[dict[str, Any] | None, str]:
+        with domain_lock():
+            entry = _store().find(self.MODULE, entry_id)
+            if entry is None:
+                return None, f"{self.ENTITY} {entry_id} 不存在或已归档"
+            target = self.ACTION_RULES.get(action)
+            if target is None:
+                return None, f"动作「{action}」不属于{self.MODULE}可执行范围"
+            entry["status"] = target
+            entry["pending"] = target != self.STATUS_ORDER[-1]
+            entry["abnormal"] = action in self.NEGATIVE_ACTIONS
+            return entry, f"{self.ENTITY}已{action}"
 
     def domain_snapshot(self) -> dict[str, Any]:
         """返回本模块的状态统计与业务对象，供其他模块读取。"""

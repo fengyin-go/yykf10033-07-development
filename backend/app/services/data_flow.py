@@ -24,6 +24,48 @@ def _today() -> str:
     return _dt.date.today().isoformat()
 
 
+def _parse_app_id(linked_app: str) -> int | None:
+    """从「申请#4-张三」这类关联标签解析申请 ID。"""
+    if "申请#" not in linked_app:
+        return None
+    digits = ""
+    for ch in linked_app.split("申请#", 1)[1]:
+        if ch.isdigit():
+            digits += ch
+        else:
+            break
+    return int(digits) if digits else None
+
+
+def _build_risk_entry(application_id: int, round_no: int) -> dict[str, Any] | None:
+    """按指定受理轮次构造一份只引用本轮证件与补件材料的风评待办。"""
+    app = _get_store().find("application", application_id)
+    if app is None:
+        return None
+    applicant = app.get("申请人", "")
+    id_no = app.get("当前证件号", app.get("身份证号", ""))
+    materials = app.get("补件材料", "—")
+    return {
+        "id": _next_id("risk_assess"),
+        "status": "草稿",
+        "pending": True,
+        "abnormal": False,
+        # 轮次归属：该评估只属于这一轮受理确认的证件+材料包。
+        "受理轮次": round_no,
+        "关联申请": f"申请#{application_id}-{applicant}",
+        "证件号": id_no,
+        "材料依据": materials,
+        "有效": True,
+        "信用评分": "自动生成",
+        "收入负债比": "待评估",
+        "抵押物估值": "待评估",
+        "评估结论": "待评估",
+        "评估人员": "系统自动指派",
+        "评估日期": _today(),
+        "备注说明": f"由申请#{application_id}第{round_no}轮受理自动触发创建",
+    }
+
+
 # ---------------------------------------------------------------------------
 # Flow-01: 贷款申请受理后自动创建风险评估草稿
 # ---------------------------------------------------------------------------
@@ -39,24 +81,11 @@ def flow_01_apply_to_risk_assess(application_id: int) -> dict[str, Any] | None:
     app = _get_store().find("application", application_id)
     if app is None:
         return None
-    applicant = app.get("申请人", "")
-    loan_amount = app.get("贷款金额", 0)
-    rows = _get_store().rows("risk_assess")
-    entry = {
-        "id": _next_id("risk_assess"),
-        "status": "草稿",
-        "pending": True,
-        "abnormal": False,
-        "关联申请": f"申请#{application_id}-{applicant}",
-        "信用评分": "自动生成",
-        "收入负债比": "待评估",
-        "抵押物估值": "待评估",
-        "评估结论": "待评估",
-        "评估人员": "系统自动指派",
-        "评估日期": _today(),
-        "备注说明": f"由申请#{application_id}受理自动触发创建",
-    }
-    rows.append(entry)
+    round_no = int(app.get("受理轮次", 1) or 1)
+    entry = _build_risk_entry(application_id, round_no)
+    if entry is None:
+        return None
+    _get_store().rows("risk_assess").append(entry)
     return entry
 
 
@@ -84,6 +113,10 @@ def flow_02_risk_to_approval(risk_id: int) -> dict[str, Any] | None:
         "pending": True,
         "abnormal": False,
         "关联申请": linked_app,
+        # 记录审批依据的来源评估单及其受理轮次/证件，供审批环节二次校验。
+        "来源评估单": risk_id,
+        "受理轮次": risk.get("受理轮次", 1),
+        "依据证件号": risk.get("证件号", "—"),
         "审批节点": "风控复核节点",
         "审批人员": "审批主管",
         "审批意见": f"基于风险评估#{risk_id}（信用评分:{score}）发起审批",
@@ -340,6 +373,64 @@ def flow_07_default_to_blacklist_credit_freeze(repayment_id: int) -> dict[str, A
     return {
         "blacklist_entry_id": black_entry["id"],
         "frozen_credit_lines": frozen_count,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Flow-08: 补件后重新受理，旧轮评估失效并生成本轮风评待办
+# ---------------------------------------------------------------------------
+def flow_08_reaccept_to_new_risk_round(application_id: int) -> dict[str, Any] | None:
+    """申请补件确认后「重新受理」：旧轮风评全部失效，按本轮证件与材料新建一份待办。
+
+    触发条件：application 重新受理、受理轮次递增。
+    执行步骤：
+      1. 读取申请，确认当前受理轮次与本轮证件号、补件材料。
+      2. 把该申请名下所有仍然有效（草稿/待复核等在办状态）的风评标记为「已失效」，
+         已提交的评估意见、撰写人与当时材料原样保留，仅置为不可继续复核。
+      3. 若本轮已存在有效风评（并发重复受理），不再生成第二份，直接返回该待办。
+      4. 否则按本轮完整材料包新建一份草稿风评待办。
+    返回：含新待办与失效评估 ID 列表的字典；申请不存在返回 None。
+    """
+    app = _get_store().find("application", application_id)
+    if app is None:
+        return None
+    round_no = int(app.get("受理轮次", 1) or 1)
+    linked_prefix = f"申请#{application_id}-"
+    risk_rows = _get_store().rows("risk_assess")
+
+    superseded: list[int] = []
+    current_active: dict[str, Any] | None = None
+    for risk in risk_rows:
+        if not str(risk.get("关联申请", "")).startswith(linked_prefix):
+            continue
+        if not risk.get("有效", True) or risk.get("status") == "已失效":
+            continue
+        if int(risk.get("受理轮次", 1) or 1) >= round_no:
+            # 本轮已有有效待办：重复受理只保留这一份。
+            current_active = risk
+            continue
+        # 旧轮在办评估：保留全部内容与撰写人，仅切断继续复核的可能。
+        risk["有效"] = False
+        risk["status"] = "已失效"
+        risk["pending"] = False
+        risk["备注说明"] = (
+            f"{risk.get('备注说明', '')}｜第{round_no}轮重新受理后该评估依据失效，意见留档可查"
+        ).strip("｜")
+        superseded.append(int(risk["id"]))
+
+    if current_active is None:
+        current_active = _build_risk_entry(application_id, round_no)
+        if current_active is not None:
+            risk_rows.append(current_active)
+
+    if current_active is None:
+        return None
+    return {
+        "application_id": application_id,
+        "round": round_no,
+        "new_risk_id": current_active["id"],
+        "superseded_risk_ids": superseded,
+        "risk": current_active,
     }
 
 

@@ -16,7 +16,12 @@ class ContractService(BaseModuleService):
     ACTION_RULES = {"审核合同": "已生效", "退回修正": "草稿", "标记结清": "已结清"}
     NEGATIVE_ACTIONS = []
 
-    def run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
+    def run_action(
+        self,
+        entry_id: int,
+        action: str,
+        values: dict[str, Any] | None = None,
+    ) -> tuple[dict[str, Any] | None, str]:
         result = super().run_action(entry_id, action)
         entry, msg = result
         if entry is not None and action == "审核合同":
